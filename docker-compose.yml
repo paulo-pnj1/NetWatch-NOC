@@ -1,0 +1,121 @@
+name: netwatch-noc
+
+x-backend-env: &backend-env
+  DB_HOST: db
+  DB_NAME: ${POSTGRES_DB:-netwatch}
+  DB_USER: ${POSTGRES_USER:-netwatch}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+  SESSION_MINUTES: ${SESSION_MINUTES:-60}
+  NOTIFY_MIN_SEVERITY: ${NOTIFY_MIN_SEVERITY:-high}
+  NOTIFY_SIMULATED: ${NOTIFY_SIMULATED:-false}
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:-}
+  SMTP_TO: ${SMTP_TO:-}
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-netwatch}
+      POSTGRES_USER: ${POSTGRES_USER:-netwatch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [data]
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      # Liveness only: the interface and the readiness endpoint report database problems themselves.
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/v1/health/live', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [data, web]
+
+  collector:
+    build: ./backend
+    restart: unless-stopped
+    command: ["python", "-m", "app.collector"]
+    environment:
+      <<: *backend-env
+      CHECK_INTERVAL_SECONDS: ${CHECK_INTERVAL_SECONDS:-15}
+      FAILURE_THRESHOLD: ${FAILURE_THRESHOLD:-2}
+      METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-7}
+      SNMP_COMMUNITY: ${SNMP_COMMUNITY:-}
+      ZABBIX_URL: ${ZABBIX_URL:-}
+      ZABBIX_TOKEN: ${ZABBIX_TOKEN:-}
+    volumes:
+      - ./secrets:/run/secrets:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]  # required by ping
+    security_opt: ["no-new-privileges:true"]
+    networks: [data, monitor]
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [web]
+
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./gateway/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_started
+    networks: [web]
+
+  # Optional: read-only Docker API for the "docker" check. Start with: docker compose --profile docker-monitoring up -d
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    profiles: [docker-monitoring]
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1
+      POST: 0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [monitor]
+
+networks:
+  web:
+  monitor:
+  data:
+    internal: true
+
+volumes:
+  db-data:

@@ -1,0 +1,12 @@
+.env
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+.next/
+*.tsbuildinfo
+AGENTS.md
+CLAUDE.md
+*:Zone.Identifier
+.env.old
+*:Zone.Identifier

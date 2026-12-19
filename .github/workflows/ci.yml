@@ -1,0 +1,34 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: netwatch
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: netwatch_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U netwatch" --health-interval 5s
+          --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install -r backend/requirements-dev.txt
+      - run: cd backend && DB_PASSWORD=ci-only JWT_SECRET=ci-only-ci-only-ci-only-ci-only-1234 TEST_DB_NAME=netwatch_test pytest
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd frontend && npm ci && npm run build && npm run typecheck
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/init-env.sh && docker compose config -q
